@@ -1,0 +1,1761 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Delivery Heat Map — map your own delivery history</title>
+<!--
+  Delivery Heat Map
+  Copyright (C) 2026 Podrius
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+  Everything runs locally in your browser. Your data is stored only in
+  this browser's local storage and in JSON files you export yourself.
+  The only network calls this page makes are: map tiles
+  (Esri World Street Map; if that source is unreachable, fallback
+  tiles from OpenStreetMap France), address
+  geocoding (Nominatim / OpenStreetMap), the
+  map library (Leaflet, loaded from a CDN), and — only if you use the
+  screenshot import — the text-reading library (Tesseract.js, loaded
+  from a CDN on first use; your screenshots are read locally in this
+  browser and are never uploaded anywhere). No analytics, no
+  accounts, no project server — there isn't one.
+-->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root{
+    --ink:#1c1c1e; --muted:#5a5a5e; --line:#d8d8dc; --card:#ffffff;
+    --bg:#f4f4f6; --accent:#b3540a; --accent-ink:#ffffff;
+    --good:#1e7a34; --warn:#9a6a00; --bad:#b3261e;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+       background:var(--bg);color:var(--ink);line-height:1.45}
+  .wrap{max-width:1080px;margin:0 auto;padding:16px}
+  header.site{padding:20px 0 4px}
+  header.site h1{margin:0 0 4px;font-size:30px}
+  header.site p{margin:0;color:var(--muted);max-width:70ch}
+  section.card{background:var(--card);border:1px solid var(--line);border-radius:10px;
+       padding:16px 18px;margin:16px 0}
+  section.card h2{margin:0 0 8px;font-size:20px}
+  section.card h3{margin:16px 0 6px;font-size:16px}
+  .hint{color:var(--muted);font-size:14px}
+  .warnbox{background:#fdf6e0;border:1px solid #e3cf8a;border-radius:8px;
+       padding:10px 12px;font-size:14px}
+  form.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+  label.field{display:block;font-size:13px;color:var(--muted)}
+  label.field input,label.field select{width:100%;margin-top:3px;padding:7px 8px;font-size:15px;
+       border:1px solid var(--line);border-radius:6px;color:var(--ink);background:#fff}
+  textarea{width:100%;min-height:130px;padding:8px;font-size:14px;font-family:ui-monospace,Menlo,Consolas,monospace;
+       border:1px solid var(--line);border-radius:6px}
+  button{font-size:15px;padding:8px 14px;border-radius:7px;border:1px solid var(--accent);
+       background:var(--accent);color:var(--accent-ink);cursor:pointer}
+  button.secondary{background:#fff;color:var(--accent)}
+  button.danger{background:#fff;color:var(--bad);border-color:var(--bad)}
+  button.small{font-size:13px;padding:4px 9px}
+  button:disabled{opacity:.55;cursor:default}
+  .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+  .row.spread{justify-content:space-between}
+  #map{height:480px;border:1px solid var(--line);border-radius:8px;background:#e8e8ea}
+  .leaflet-tile-pane{filter:grayscale(1)}
+  .dhm-pin{background:#333;color:#fff;border:2px solid #fff;border-radius:50%;
+       width:24px;height:24px;line-height:20px;text-align:center;font-size:12px;font-weight:700;
+       box-shadow:0 1px 4px rgba(0,0,0,.45)}
+  .dhm-pin.active{background:#d43a00}
+  table{border-collapse:collapse;width:100%;font-size:14px}
+  th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+  th{color:var(--muted);font-weight:600}
+  .runlist{list-style:none;margin:0;padding:0}
+  .runlist li{border:1px solid var(--line);border-radius:8px;padding:9px 12px;margin:0 0 8px;cursor:pointer}
+  .runlist li.selected{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+  .runlist .meta{color:var(--muted);font-size:13px}
+  .stoplist{list-style:none;margin:0;padding:0}
+  .stoplist li{padding:6px 8px;border-bottom:1px solid var(--line);cursor:pointer;font-size:14px}
+  .stoplist li.active{background:#fdeeda}
+  .stoplist .n{display:inline-block;min-width:26px;color:var(--muted)}
+  .tag{display:inline-block;font-size:11px;border:1px solid var(--line);border-radius:9px;
+       padding:0 7px;margin-left:6px;color:var(--muted)}
+  .tag.exc{color:var(--warn);border-color:#e3cf8a}
+  .tag.unr{color:var(--bad);border-color:#e5b3b0}
+  .trophies{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
+  .trophy{border:1px solid var(--line);border-radius:8px;padding:12px}
+  .trophy h3{margin:0 0 6px;font-size:15px}
+  .trophy .big{font-size:22px;font-weight:700}
+  .trophy ul{margin:4px 0 0;padding-left:18px}
+  progress{width:100%;height:16px}
+  .hidden{display:none !important}
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media (max-width:760px){.cols{grid-template-columns:1fr}#map{height:360px}}
+  footer.site{color:var(--muted);font-size:13px;padding:8px 0 28px}
+  code{background:#eee;padding:0 4px;border-radius:4px}
+  input[type="file"]{font-size:14px}
+  .fixrow{display:flex;gap:8px;align-items:center;margin:6px 0}
+  .fixrow input{flex:1;padding:6px 8px;font-size:14px;border:1px solid var(--line);border-radius:6px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header class="site">
+  <h1>Delivery Heat Map</h1>
+  <p>Feed in your own delivery stops and get your own map: a heat layer of everywhere
+     you have delivered, pins for each run, and a trophy shelf of your best runs.
+     Everything runs locally in your browser — your data never leaves your machine.</p>
+</header>
+
+<section class="card">
+  <h2>Quick start</h2>
+  <ol>
+    <li><strong>Add a run</strong> — paste your stop addresses below (one per line), upload a CSV file, or read them from screenshots of your stop list.</li>
+    <li><strong>Wait for geocoding</strong> — addresses are looked up about one per second. A big history takes a while; results are cached, so an address is never looked up twice.</li>
+    <li><strong>See your map</strong> — the heat layer shows everywhere you have delivered. Click a run in the run list to see its numbered pins.</li>
+  </ol>
+  <div class="warnbox"><strong>Privacy warning:</strong> your stop addresses are customer addresses.
+    Run this tool locally, on your own machine. Do not post raw exports, screenshots showing real
+    addresses, or your exported JSON file anywhere public.</div>
+</section>
+
+<section class="card" id="import">
+  <h2>Add a run</h2>
+  <p class="hint">Only the stop addresses are required. The other fields are optional — the more
+     you add (pay, realized $/hr, packages), the richer your trophy shelf gets.</p>
+  <form class="grid" id="run-form">
+    <label class="field">Date
+      <input type="date" id="f-date"></label>
+    <label class="field">Run # / route code
+      <input type="text" id="f-routecode" placeholder="e.g. A1"></label>
+    <label class="field">Station
+      <input type="text" id="f-station" placeholder="your station"></label>
+    <label class="field">Block label
+      <input type="text" id="f-label" placeholder="e.g. 3.5 hr block"></label>
+    <label class="field">Pay ($)
+      <input type="number" id="f-pay" min="0" step="0.01" placeholder="0.00"></label>
+    <label class="field">Block hours
+      <input type="number" id="f-hours" min="0" step="0.25" placeholder="e.g. 3.5"></label>
+    <label class="field">Realized $/hr
+      <input type="number" id="f-perhour" min="0" step="0.01" placeholder="optional"></label>
+    <label class="field">Packages (run total)
+      <input type="number" id="f-packages" min="0" step="1" placeholder="optional"></label>
+    <label class="field">Stops (count, if no list)
+      <input type="number" id="f-stops" min="0" step="1" placeholder="optional"></label>
+    <label class="field">Cities (notes)
+      <input type="text" id="f-cities" placeholder="optional"></label>
+  </form>
+  <h3>Stop addresses — one per line</h3>
+  <p class="hint">Format: <code>address | type | packages</code> — type and packages are optional.
+     Just an address per line works fine. Use type <code>pickup-exception</code> for a stop that
+     belongs in the run list but should stay off the map.</p>
+  <h3>…or read them from screenshots</h3>
+  <p class="hint">Have screenshots of your stop list (for example, from your delivery app)?
+     Pick one or more and this page reads the addresses out of them, right here in your
+     browser — the images are never uploaded anywhere. The reading library (Tesseract.js)
+     and its English data download from a CDN the first time you use this, so first use
+     needs a connection. The addresses it finds land in the box below for you to check
+     before importing — nothing is imported straight from a screenshot.</p>
+  <div class="row">
+    <input type="file" id="ocr-file" accept="image/*" multiple>
+    <button type="button" class="secondary" id="btn-ocr">Read screenshots</button>
+    <span class="hint" id="ocr-msg"></span>
+  </div>
+  <progress id="ocr-progress" class="hidden" value="0" max="1" style="margin-top:8px"></progress>
+  <div class="warnbox hidden" id="ocr-review-note" style="margin-top:10px"><strong>These lines
+    came from a screenshot — check every house number before importing.</strong>
+    Text reading can misread digits (a 1 for a 7, a 0 for an 8), and one wrong digit is the
+    wrong house. Read each line, fix anything that looks off, then import.</div>
+  <textarea id="f-stopstext" placeholder="YOUR STREET ADDRESS, CITY, STATE ZIP | house | 1"></textarea>
+  <div class="row" style="margin-top:10px">
+    <button type="button" id="btn-import-paste">Import this run</button>
+    <span class="hint" id="paste-msg"></span>
+  </div>
+
+  <h3>…or upload a CSV file</h3>
+  <p class="hint">Columns: <code>date, station, address, packages, pay</code> — one row per stop.
+     Pay is the run's pay (repeat it on each row of the run, or put it on the first row).
+     An optional <code>hours</code> column (block hours) lets the trophy shelf compute $/hr.
+     Rows sharing a date and station are grouped into one run.</p>
+  <div class="row">
+    <input type="file" id="csv-file" accept=".csv,text/csv,text/plain">
+    <button type="button" class="secondary" id="btn-import-csv">Import CSV</button>
+    <span class="hint" id="csv-msg"></span>
+  </div>
+</section>
+
+<section class="card hidden" id="geocode-card">
+  <h2>Geocoding</h2>
+  <progress id="geo-progress" value="0" max="1"></progress>
+  <p class="hint" id="geo-status">Working…</p>
+</section>
+
+<section class="card hidden" id="fix-card">
+  <h2>Needs fixing</h2>
+  <p class="hint">These addresses did not resolve. Nothing was dropped — fix the spelling or add
+     the city/state, then retry. A stop stays in its run list either way; it just isn't on the map yet.</p>
+  <div id="fix-list"></div>
+  <div class="row" style="margin-top:8px">
+    <button type="button" class="secondary" id="btn-retry-all">Retry all</button>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Your map</h2>
+  <div class="row" style="margin-bottom:8px">
+    <span class="hint">Map view:</span>
+    <button type="button" class="small" id="btn-map-pins">Pins + heat</button>
+    <button type="button" class="small secondary" id="btn-map-heat">Heat only</button>
+  </div>
+  <div id="map"></div>
+  <p class="hint" id="map-note">The heat layer shows every geocoded stop. Numbered pins appear for
+     the run you select in the run list below. Click a pin to highlight its stop row; click a stop
+     row to highlight its pin. If the map can't load (for example, you're offline before tiles are
+     cached), use the city table — it always works.</p>
+  <h3>Where the work is — by city</h3>
+  <div id="city-table"><p class="hint">No geocoded stops yet.</p></div>
+</section>
+
+<section class="card">
+  <h2>Your runs</h2>
+  <div class="cols">
+    <div>
+      <h3>Run list (newest first)</h3>
+      <ul class="runlist" id="run-list"></ul>
+      <p class="hint" id="run-list-empty">No runs yet. Add one above.</p>
+    </div>
+    <div>
+      <h3>Stops in the selected run</h3>
+      <ul class="stoplist" id="stop-list"></ul>
+      <p class="hint" id="stop-list-empty">Select a run to see its stops.</p>
+    </div>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Trophy shelf</h2>
+  <p class="hint">Recomputed from your data only, every time it changes.</p>
+  <div class="trophies" id="trophies"></div>
+  <h3>Package countdown (optional)</h3>
+  <p class="hint">Want a countdown to a package milestone? Enter your own career package figure
+     (for example, the total shown in your driver app) and a goal. There is no countdown until
+     you enter a figure — and the figure is yours, typed by you.</p>
+  <form class="grid" id="countdown-form">
+    <label class="field">My career packages so far
+      <input type="number" id="cd-start" min="0" step="1" placeholder="leave blank for none"></label>
+    <label class="field">Goal
+      <input type="number" id="cd-goal" min="1" step="1" value="10000"></label>
+  </form>
+  <div class="row" style="margin-top:10px">
+    <button type="button" class="secondary" id="btn-countdown">Save countdown</button>
+    <span class="hint" id="cd-msg"></span>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Your data</h2>
+  <p class="hint">Your runs live in this browser's local storage on this machine only.
+     <strong>If you clear your browser data without exporting first, your map is gone.</strong>
+     Export a JSON backup, keep it somewhere safe, and re-import it any time — here or on
+     another machine.</p>
+  <div class="row">
+    <button type="button" class="secondary" id="btn-export">Export JSON backup</button>
+    <input type="file" id="json-file" accept=".json,application/json">
+    <button type="button" class="secondary" id="btn-import-json">Import JSON backup</button>
+    <button type="button" class="danger" id="btn-clear">Erase everything</button>
+  </div>
+  <p class="hint" id="data-msg"></p>
+</section>
+
+<footer class="site">
+  <p>Delivery Heat Map — free software under the GNU General Public License v3.0 (see the
+     LICENSE file). You may use it, share it, and change it; anything you share based on it
+     must stay free and open under the same license. Geocoding by
+     Nominatim / © OpenStreetMap contributors; map tiles © Esri — Source: Esri,
+     DeLorme, NAVTEQ, USGS, Intermap, iPC, NRCAN, Esri Japan, METI, Esri China
+     (Hong Kong), Esri (Thailand), TomTom, 2012; fallback tiles © OpenStreetMap
+     contributors; map library: Leaflet. Screenshot text reading (optional; library loads on first
+     use): Tesseract.js, Apache License 2.0 — screenshots are read locally in your
+     browser and are never uploaded.</p>
+</footer>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+'use strict';
+/* =====================================================================
+   Pure core: parsing + trophy math. No DOM, no network in this block,
+   so it can be sanity-tested headlessly.
+   Data model:
+     run  = { id, date, station, routeCode, label, pay, blockHours,
+              realizedPerHour, packages, stopsCount, cities, stops[] }
+     stop = { address, type, pkgCount, exception,
+              lat, lng, city, status }   // status: pending|ok|unresolved
+   ===================================================================== */
+const DHMCore = (() => {
+
+  function normalizeAddress(a){
+    return String(a == null ? '' : a).trim().replace(/\s+/g,' ').toLowerCase();
+  }
+
+  function toNum(v){
+    if (v == null || v === '') return null;
+    const n = Number(String(v).replace(/[$,]/g,'').trim());
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function toInt(v){
+    const n = toNum(v);
+    return n == null ? null : Math.trunc(n);
+  }
+
+  /* Some delivery apps print a bag-label code on every stop row —
+     one letter, a dot, a letter and two digits, a dot, two letters
+     (shaped like "A.B12.CD"), sometimes with a "#" in front. Text
+     reading glues it onto the end of the street line, where it looks
+     like a unit designator ("#204") but isn't one: no unit designator
+     has dots in it. Strip it — and only it: "#204", "# 204",
+     "Apt 4B", "Unit 7" and "Ste 300" never match this shape and pass
+     through untouched. Text reading can also confuse a letter for a
+     digit inside the code, so the digit slots accept the letter O
+     and the last pair accepts digits. When a code was stripped, a
+     bare 3-digit fragment sitting between the street suffix and the
+     code ("... Evergreen Ter 418 #A.B12.CD" — a column crumb from
+     the same row) goes with it; on a line with no bag code, a
+     trailing number is left exactly as written for the human
+     reviewer. A line that is only a bag code strips to "". */
+  const BAG_CODE_TAIL_RE = /^(.*?)[\s,]*#?[A-Za-z]\.[A-Za-z][0-9O]{2}\.[A-Za-z0-9]{2}$/;
+  const BAG_CODE_MID_RE = /^(.*?)[\s,]*#?[A-Za-z]\.[A-Za-z][0-9O]{2}\.[A-Za-z0-9]{2}(,.*)$/;
+  const BAG_FRAGMENT_RE = /(\b(?:street|st|avenue|ave|boulevard|blvd|road|rd|drive|dr|lane|ln|court|ct|way|place|pl|terrace|ter|circle|cir|highway|hwy|parkway|pkwy|trail|trl|loop|square|sq|alley|aly|freeway|fwy|expressway|expy|crossing|xing|point|pt|ridge|run|row|walk|path|cove|glen|hollow|landing|crest|bluff)\.?)\s+\d{3}$/i;
+
+  function stripBagCode(text){
+    const s = String(text == null ? '' : text);
+    const m = s.match(BAG_CODE_TAIL_RE);
+    if (m) return m[1].trim().replace(BAG_FRAGMENT_RE, '$1');
+    /* Same code, mid-line: on a one-line full address it sits at the
+       end of the street part, right before the comma that starts
+       the city segment. Strip it there too (the screenshot reader
+       already did this for its one-line addresses; the paste path
+       now matches). Unit designators never match — they have no
+       dots. */
+    const mid = s.match(BAG_CODE_MID_RE);
+    if (mid) return mid[1].trim().replace(BAG_FRAGMENT_RE, '$1') + mid[2];
+    return s;
+  }
+
+  /* ---- Geocoding anchor + outlier guard helpers ----
+     A stop line that lost its city/state line (common when a stop
+     list is read from screenshots) must not be handed to the
+     geocoder bare: a bare street name matches the most prominent
+     same-named street anywhere in the country. The run itself
+     usually knows where it happened — most of its stops still carry
+     their city/state — so geocode a run against its own anchor (the
+     most common city/state among its stop lines), then check every
+     new result against the run's own median point: a result farther
+     than 150 km from the rest of the run is a wrong-city match, not
+     a delivery, and belongs in Needs fixing rather than on the map. */
+  const CITY_STATE_RE = /^(.*?),\s*(.+?),\s*([A-Za-z]{2})(?:\s+(\d{5})(?:-\d{4})?)?\s*$/;
+
+  function parseCityState(address){
+    const m = String(address == null ? '' : address).trim().match(CITY_STATE_RE);
+    if (!m) return null;
+    const city = m[2].trim().replace(/\s+/g, ' ');
+    const state = m[3].toUpperCase();
+    if (!city) return null;
+    return { city, state, label: city + ', ' + state,
+             key: city.toLowerCase() + '|' + state };
+  }
+
+  function runAnchor(stops){
+    const counts = new Map();
+    (stops || []).forEach(stop => {
+      const cs = parseCityState(stop && stop.address);
+      if (!cs) return;
+      if (!counts.has(cs.key)) counts.set(cs.key, { info: cs, count: 0 });
+      counts.get(cs.key).count++;
+    });
+    let best = null;
+    counts.forEach(entry => { if (!best || entry.count > best.count) best = entry; });
+    return best ? best.info : null;
+  }
+
+  function anchoredAddress(address, anchor){
+    const a = String(address == null ? '' : address).trim().replace(/,\s*$/, '');
+    if (!a || !anchor) return a;
+    if (parseCityState(a)) return a;
+    const city = anchor.city, state = anchor.state;
+    if (city && a.toLowerCase().endsWith(', ' + city.toLowerCase())){
+      return a + ', ' + state;
+    }
+    return a + ', ' + (anchor.label || (city + ', ' + state));
+  }
+
+  /* ---- Geocode query variants for suite / business addresses ----
+     A suite or unit designator doesn't change where the building is,
+     but it can keep the geocoder from matching the address at all:
+     "1200 SW MERIDIAN BLVD STE 9" and doubled or glued forms like
+     "3400 SW CEDARVIEW AVE Floor STE Suite 230" or "5600 SW FROST DR
+     STE S2453" return nothing, where the plain street address
+     resolves. So when a lookup comes back empty, the pipeline (see
+     geocodeRun) retries with the designator segment left out of the
+     QUERY. The stored address is never touched — the driver's own
+     record keeps "STE 9" exactly as written; only the question
+     asked of the geocoder changes. */
+  const UNIT_DESIGNATOR_RE = /^(apt|apartment|ste|suite|unit|fl|floor|bldg|building|dept|department|rm|room)\.?$/i;
+
+  function isUnitDesignatorToken(tok){
+    if (!tok) return false;
+    if (tok.charAt(0) === '#') return true; // "#204", a bare "#"
+    return UNIT_DESIGNATOR_RE.test(tok);
+  }
+
+  /* The street part of an address (everything before the first
+     comma) with its unit/suite/floor segment removed. A designator
+     only counts once it appears AFTER the street's suffix word, so
+     a street actually named with a designator-like word ("123 Ste
+     Genevieve Ln") is left alone; everything from the first real
+     designator onward is unit information (doubled forms like
+     "Floor STE Suite 230" go with the first one). Returns the
+     address unchanged when no segment is found. */
+  function stripUnitDesignators(address){
+    const s = String(address == null ? '' : address).trim().replace(/\s+/g, ' ');
+    if (!s) return s;
+    const comma = s.indexOf(',');
+    const head = comma === -1 ? s : s.slice(0, comma);
+    const tail = comma === -1 ? '' : s.slice(comma);
+    const tokens = head.split(' ');
+    let firstSuffix = -1;
+    for (let i = 0; i < tokens.length; i++){
+      if (STREET_SUFFIX_RE.test(tokens[i])){ firstSuffix = i; break; }
+    }
+    if (firstSuffix === -1) return s;
+    for (let i = firstSuffix + 1; i < tokens.length; i++){
+      if (isUnitDesignatorToken(tokens[i])){
+        const kept = tokens.slice(0, i).join(' ').replace(/[\s,]+$/, '');
+        if (!kept) return s;
+        return kept + tail;
+      }
+    }
+    return s;
+  }
+
+  /* Just "house number + street name" — the segment up to and
+     including the LAST suffix word before the first comma. The
+     last-resort query shape: paired with a city/state it drops any
+     junk the street segment picked up after the suffix (a business
+     name glued on, a stray fragment). Null when the segment has no
+     suffix word to cut at. */
+  function streetPartOnly(address){
+    const s = String(address == null ? '' : address).trim().replace(/\s+/g, ' ');
+    if (!s) return null;
+    const tokens = s.split(',')[0].split(' ');
+    let lastSuffix = -1;
+    tokens.forEach((tok, i) => { if (STREET_SUFFIX_RE.test(tok)) lastSuffix = i; });
+    if (lastSuffix === -1) return null;
+    return tokens.slice(0, lastSuffix + 1).join(' ');
+  }
+
+  function haversineKm(lat1, lng1, lat2, lng2){
+    const R = 6371;
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLng = (lng2 - lng1) * Math.PI / 180;
+    const s = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+      Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)));
+  }
+
+  function medianPoint(points){
+    const pts = (points || []).filter(p => p && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng)));
+    if (!pts.length) return null;
+    const mid = arr => {
+      const s = arr.slice().sort((x, y) => x - y);
+      const n = s.length;
+      return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
+    };
+    return { lat: mid(pts.map(p => Number(p.lat))), lng: mid(pts.map(p => Number(p.lng))) };
+  }
+
+  /* Geocode one run's pending stops through `lookup(query, stop)`
+     (an async function returning {lat,lng,city} or null; the app
+     supplies the cached, ~1/sec-paced Nominatim lookup, tests supply
+     a stub). Each stop is asked about in a small order of queries
+     (see queryPlan): the address as written first — with the run
+     anchor appended when the line has no city/state — and, only
+     when a query comes back empty, cleaned variants (the suite /
+     unit segment left out of the query, then street + city/state).
+     The stored address never changes; only the query does. After
+     the pass, the outlier guard runs (see above): a newly geocoded
+     stop farther than 150 km from the run's median point gets
+     rescue queries — the anchored retry, then any variant not yet
+     tried — and a rescue counts only if it lands within 150 km;
+     if none does, the stop is left unresolved (Needs fixing),
+     never pinned. The median is recomputed once after removals and
+     the guard re-checked. Previously pinned stops in the run
+     inform the median but are never moved by the guard. */
+  async function geocodeRun(run, lookup, opts){
+    opts = opts || {};
+    const stopsAll = Array.isArray(run && run.stops) ? run.stops : [];
+    const anchor = runAnchor(stopsAll);
+    const candidates = stopsAll.filter(s => s && !s.exception && s.lat == null && s.lng == null);
+    const triedAnchored = new Set();
+    const queriesByStop = new Map();
+    const removed = [];
+    let lookupCount = 0;
+
+    async function doLookup(stop, query){
+      if (!queriesByStop.has(stop)) queriesByStop.set(stop, []);
+      queriesByStop.get(stop).push(query);
+      lookupCount++;
+      if (typeof opts.onLookup === 'function') opts.onLookup({ stop, query, count: lookupCount });
+      return await lookup(query, stop);
+    }
+    function applyHit(stop, hit){
+      const lat = hit ? Number(hit.lat) : NaN;
+      const lng = hit ? Number(hit.lng) : NaN;
+      if (Number.isFinite(lat) && Number.isFinite(lng)){
+        stop.lat = lat; stop.lng = lng; stop.city = hit.city || null; stop.status = 'ok';
+      } else {
+        stop.lat = null; stop.lng = null; stop.city = null; stop.status = 'unresolved';
+      }
+    }
+
+    /* The ordered queries for one stop, deduplicated:
+       1. the address as written (anchor appended when the line has
+          no city/state and the run has an anchor);
+       2. Variant A — the same question with the unit/suite/floor
+          segment left out of the query (only when the address has
+          such a segment);
+       3. Variant B — street name only + the stop's own city/state,
+          or the run anchor's: the last resort for a street segment
+          carrying junk after the suffix (a glued-on business name,
+          a stray fragment).
+       Variants are only ever SENT after an earlier query came back
+       empty (or the guard rejected its result) — an address that
+       resolves as written costs exactly one lookup, as before. */
+    function queryPlan(stop){
+      const raw = String(stop.address == null ? '' : stop.address).trim().replace(/\s+/g, ' ');
+      const plan = [];
+      const push = q => {
+        q = String(q == null ? '' : q).trim();
+        if (q && plan.indexOf(q) === -1) plan.push(q);
+      };
+      const withContext = addr =>
+        (anchor && !parseCityState(addr)) ? anchoredAddress(addr, anchor) : addr;
+      push(withContext(raw));
+      const stripped = stripUnitDesignators(raw);
+      if (stripped && stripped !== raw) push(withContext(stripped));
+      const own = parseCityState(raw);
+      const label = own ? own.label : (anchor ? anchor.label : null);
+      const streetOnly = streetPartOnly(stripped || raw);
+      if (streetOnly && label) push(streetOnly + ', ' + label);
+      return plan;
+    }
+
+    for (const stop of candidates){
+      const raw = String(stop.address == null ? '' : stop.address);
+      const plan = queryPlan(stop);
+      if (plan.length && plan[0] !== raw.trim()) triedAnchored.add(stop);
+      let hit = null;
+      for (const q of plan){
+        const h = await doLookup(stop, q);
+        if (h && Number.isFinite(Number(h.lat)) && Number.isFinite(Number(h.lng))){ hit = h; break; }
+      }
+      applyHit(stop, hit);
+    }
+
+    for (let round = 0; round < 2; round++){
+      const successful = stopsAll.filter(s => s && !s.exception && s.lat != null && s.lng != null);
+      if (successful.length < 2) break;
+      const med = medianPoint(successful);
+      if (!med) break;
+      const outliers = candidates.filter(s => s.lat != null && s.lng != null &&
+        haversineKm(s.lat, s.lng, med.lat, med.lng) > 150);
+      if (!outliers.length) break;
+      let removedAny = false;
+      for (const stop of outliers){
+        /* Rescue queries, in order: the anchored retry first (a
+           city-less stop gets the anchor appended; a stop whose own
+           city/state may itself be the misread is retried as
+           street + anchor), then any query-plan variant not yet
+           tried — a suite/business stop whose as-written result
+           landed in the wrong region can still be rescued by its
+           cleaned query. A query already tried for this stop is
+           never sent twice. A rescue counts only if it lands
+           within 150 km of the median. */
+        let accepted = false;
+        const tried = queriesByStop.get(stop) || [];
+        const rescue = [];
+        if (anchor && !triedAnchored.has(stop)){
+          const cs = parseCityState(stop.address);
+          const retryQ = cs
+            ? stop.address.slice(0, stop.address.indexOf(',')).trim() + ', ' + anchor.label
+            : anchoredAddress(stop.address, anchor);
+          if (retryQ) rescue.push(retryQ);
+        }
+        queryPlan(stop).forEach(q => { if (rescue.indexOf(q) === -1) rescue.push(q); });
+        for (const q of rescue){
+          if (!q || tried.indexOf(q) !== -1) continue;
+          triedAnchored.add(stop);
+          const hit = await doLookup(stop, q);
+          if (hit && Number.isFinite(Number(hit.lat)) && Number.isFinite(Number(hit.lng)) &&
+              haversineKm(Number(hit.lat), Number(hit.lng), med.lat, med.lng) <= 150){
+            applyHit(stop, hit);
+            accepted = true;
+            break;
+          }
+        }
+        if (!accepted){
+          applyHit(stop, null);
+          removed.push({ stop, queries: (queriesByStop.get(stop) || []).slice() });
+          removedAny = true;
+        }
+      }
+      if (!removedAny) break;
+    }
+
+    return { anchor, processed: candidates.length, removed, lookupCount };
+  }
+
+  /* Paste format: one stop per line, "address | type | pkgCount".
+     Type and package count are optional. A type containing "exception"
+     (e.g. "pickup-exception") marks the stop as a pickup exception:
+     kept in the run list, left off the map. */
+  function parseStopsText(text){
+    const out = [];
+    String(text || '').split(/\r?\n/).forEach(line => {
+      const raw = line.trim();
+      if (!raw) return;
+      const parts = raw.split('|').map(s => s.trim());
+      /* A pasted line can carry the same trailing bag-label code the
+         screenshot reader strips (see stripBagCode) — clean it here
+         too so both routes into the box behave the same. */
+      const address = stripBagCode(parts[0] || '');
+      if (!address) return;
+      const type = (parts[1] || '').toLowerCase();
+      const pkgCount = parts.length > 2 ? toInt(parts[2]) : null;
+      out.push({
+        address,
+        type: type || null,
+        pkgCount,
+        exception: type.indexOf('exception') !== -1,
+        lat: null, lng: null, city: null, status: 'pending'
+      });
+    });
+    return out;
+  }
+
+  /* ---- Screenshot (OCR) text -> paste-box address lines ----
+     Delivery-app stop lists, once read as text, put each stop's address
+     either on one line ("742 Evergreen Ter, Springfield, IL 62704") or
+     split across two (street line, then "City, ST ZIP"). Around the
+     addresses sit stop numbers, recipient names, "Deliver by" times,
+     package counts and statuses. This pulls out one
+     "STREET, CITY, ST ZIP" line per stop, keeps apartment/unit
+     designators on the street line, and still emits a street line that
+     never got its city line — the geocoder / Needs-fixing flow is the
+     right place for it to fail loudly, not a silent drop here. The
+     output is plain paste-format text for a human to review; nothing
+     here imports anything by itself. */
+  const STREET_SUFFIX_RE = /\b(street|st|avenue|ave|boulevard|blvd|road|rd|drive|dr|lane|ln|court|ct|way|place|pl|terrace|ter|circle|cir|highway|hwy|parkway|pkwy|trail|trl|loop|square|sq|alley|aly|freeway|fwy|expressway|expy|crossing|xing|point|pt|ridge|run|row|walk|path|cove|glen|hollow|landing|crest|bluff)\b\.?/i;
+  const FULL_ADDR_RE = /^(.*\d.*?),(.+?),([A-Za-z]{2})(?:\s+(\d{5})(?:-\d{4})?)?\s*$/;
+  const CITY_ONLY_RE = /^([A-Za-z][A-Za-z .'-]*),([A-Za-z]{2})(?:\s+(\d{5})(?:-\d{4})?)?\s*$/;
+  const UNIT_LINE_RE = /^(apt|apartment|unit|ste|suite|bldg|building|rm|room|#)\s*\S+/i;
+
+  function ocrLineCleanup(line){
+    return stripBagCode(String(line || '')
+      .replace(/\s*[·•]\s*[^·•]*$/, '') // trailing "· 2 packages"-style tails
+      .replace(/\s+/g, ' ')
+      .trim());
+  }
+
+  function looksLikeStreet(text){
+    return /\d/.test(text) && STREET_SUFFIX_RE.test(text);
+  }
+
+  /* A line that opens with a house number: a street line even when the
+     street has no suffix word ("888 Rural Route 2"). Times (10:30 AM)
+     are excluded by the colon check. */
+  function startsLikeStreet(text){
+    if (!/^\d+\s/.test(text)) return false;
+    if (/:/.test(text)) return false;
+    return looksLikeStreet(text) || text.trim().split(/\s+/).length >= 3;
+  }
+
+  function extractAddressesFromOCR(text){
+    const out = [];
+    let pendingStreet = null;
+    const flushPartial = () => {
+      if (pendingStreet){ out.push(pendingStreet); pendingStreet = null; }
+    };
+    String(text || '').split(/\r?\n/).forEach(rawLine => {
+      const line = ocrLineCleanup(rawLine);
+      if (!line) return;
+      /* Noise lines that never carry an address. They also do not
+         flush a pending street line: in app lists a name or a
+         "Deliver by" line can sit between the street and city lines. */
+      if (/deliver by/i.test(line)) return;
+      if (/^\d{1,3}$/.test(line)) return; // stop number on its own line
+      if (/^\d+\s*(pkg|pkgs|package|packages)\b/i.test(line)) return;
+      if (/^(delivered|attempted|out for delivery|on its way)\b/i.test(line)) return;
+
+      const compact = line.replace(/,\s*/g, ',');
+      const full = compact.match(FULL_ADDR_RE);
+      if (full && startsLikeStreet(full[1])){
+        flushPartial();
+        /* stripBagCode again on the street part alone: on a one-line
+           address the bag code sits mid-line, at the street's end. */
+        out.push(stripBagCode(full[1].trim()) + ', ' + full[2].trim() + ', ' +
+                 full[3].toUpperCase() + (full[4] ? ' ' + full[4] : ''));
+        return;
+      }
+      const cityOnly = compact.match(CITY_ONLY_RE);
+      if (cityOnly && !looksLikeStreet(cityOnly[1])){
+        if (pendingStreet){
+          out.push(pendingStreet + ', ' + cityOnly[1].trim() + ', ' +
+                   cityOnly[2].toUpperCase() + (cityOnly[3] ? ' ' + cityOnly[3] : ''));
+          pendingStreet = null;
+        }
+        return; // a city line with no street before it carries no stop
+      }
+      if (pendingStreet && UNIT_LINE_RE.test(line) && !looksLikeStreet(line)){
+        pendingStreet += ' ' + line; // "Apt 4B" on its own line
+        return;
+      }
+      if (startsLikeStreet(line)){
+        flushPartial();
+        pendingStreet = line.replace(/,\s*$/, '');
+        return;
+      }
+      /* Anything else (recipient names, notes) is not an address line. */
+    });
+    flushPartial();
+    return out;
+  }
+
+  /* Minimal RFC-4180-ish CSV parser: quotes, escaped quotes, commas
+     and newlines inside quoted fields, CRLF, BOM. */
+  function parseCSV(text){
+    const s = String(text || '').replace(/^\uFEFF/, '');
+    const rows = [];
+    let row = [], field = '', inQ = false, i = 0;
+    while (i < s.length){
+      const c = s[i];
+      if (inQ){
+        if (c === '"'){
+          if (s[i+1] === '"'){ field += '"'; i += 2; continue; }
+          inQ = false; i++; continue;
+        }
+        field += c; i++; continue;
+      }
+      if (c === '"'){ inQ = true; i++; continue; }
+      if (c === ','){ row.push(field); field = ''; i++; continue; }
+      if (c === '\r'){ i++; continue; }
+      if (c === '\n'){ row.push(field); rows.push(row); row = []; field = ''; i++; continue; }
+      field += c; i++;
+    }
+    if (field.length || row.length){ row.push(field); rows.push(row); }
+    return rows.filter(r => r.some(cell => String(cell).trim() !== ''));
+  }
+
+  /* CSV -> structured rows. Header row (case-insensitive) maps columns:
+     date, station, address, packages, pay, hours. "address" is required;
+     rows without an address are reported in errors, never dropped quietly. */
+  function csvRowsToRecords(rows){
+    if (!rows.length) return { records: [], errors: ['The file is empty.'] };
+    const header = rows[0].map(h => String(h).trim().toLowerCase());
+    const idx = {};
+    header.forEach((h, i) => { idx[h] = i; });
+    if (idx.address == null){
+      return { records: [], errors: ['No "address" column found in the header row.'] };
+    }
+    const records = [], errors = [];
+    for (let r = 1; r < rows.length; r++){
+      const row = rows[r];
+      const get = name => (idx[name] == null ? '' : String(row[idx[name]] == null ? '' : row[idx[name]]).trim());
+      const address = get('address');
+      if (!address){ errors.push('Row ' + (r + 1) + ' has no address and was skipped.'); continue; }
+      records.push({
+        date: get('date'),
+        station: get('station'),
+        address,
+        packages: toInt(get('packages')),
+        pay: toNum(get('pay')),
+        hours: toNum(get('hours'))
+      });
+    }
+    return { records, errors };
+  }
+
+  /* Group CSV records into runs: rows sharing a date + station form one
+     run. Pay and hours are run-level figures: the first non-empty value
+     in the group wins (drivers repeat them per row, or put them once). */
+  let runSeq = 0;
+  function newRunId(){
+    runSeq += 1;
+    return 'run-' + Date.now().toString(36) + '-' + runSeq;
+  }
+
+  function recordsToRuns(records){
+    const groups = new Map();
+    records.forEach(rec => {
+      const key = (rec.date || '') + '|' + (rec.station || '');
+      if (!groups.has(key)){
+        groups.set(key, {
+          id: newRunId(), date: rec.date || '', station: rec.station || '',
+          routeCode: '', label: '', pay: null, blockHours: null,
+          realizedPerHour: null, packages: null, stopsCount: null,
+          cities: '', stops: []
+        });
+      }
+      const run = groups.get(key);
+      if (run.pay == null && rec.pay != null) run.pay = rec.pay;
+      if (run.blockHours == null && rec.hours != null) run.blockHours = rec.hours;
+      run.stops.push({
+        address: rec.address, type: null, pkgCount: rec.packages,
+        exception: false, lat: null, lng: null, city: null, status: 'pending'
+      });
+    });
+    return Array.from(groups.values());
+  }
+
+  function effectiveStops(run){
+    if (run.stops && run.stops.length) return run.stops.length;
+    return run.stopsCount || 0;
+  }
+
+  /* Run package total: explicit run total wins; otherwise sum the stop
+     counts (only if at least one stop carries a count). */
+  function runPackages(run){
+    if (run.packages != null) return run.packages;
+    let any = false, sum = 0;
+    (run.stops || []).forEach(s => {
+      if (s.pkgCount != null){ any = true; sum += s.pkgCount; }
+    });
+    return any ? sum : null;
+  }
+
+  /* Realized $/hr: the driver's own figure wins; otherwise pay / hours. */
+  function runPerHour(run){
+    if (run.realizedPerHour != null) return run.realizedPerHour;
+    if (run.pay != null && run.blockHours) return run.pay / run.blockHours;
+    return null;
+  }
+
+  function computeTrophies(runs, countdown){
+    runs = Array.isArray(runs) ? runs : [];
+    const totals = { runs: runs.length, stops: 0, packages: null, pay: null };
+    let pkgSum = 0, pkgAny = false, paySum = 0, payAny = false;
+    const byDate = new Map();
+    let first = null, last = null;
+    const full = [], micro = [];
+    let biggest = null;
+
+    runs.forEach(run => {
+      const stops = effectiveStops(run);
+      totals.stops += stops;
+      const pkgs = runPackages(run);
+      if (pkgs != null){ pkgAny = true; pkgSum += pkgs; }
+      if (run.pay != null){ payAny = true; paySum += run.pay; }
+      if (run.date){
+        if (!first || run.date < first) first = run.date;
+        if (!last || run.date > last) last = run.date;
+        byDate.set(run.date, (byDate.get(run.date) || 0) + stops);
+      }
+      const hr = runPerHour(run);
+      if (hr != null){
+        const entry = { run, perHour: hr, stops };
+        if (stops >= 15) full.push(entry); else micro.push(entry);
+      }
+      if (!biggest || stops > biggest.stops){
+        biggest = { run, stops, packages: pkgs };
+      }
+    });
+    if (pkgAny) totals.packages = pkgSum;
+    if (payAny) totals.pay = paySum;
+
+    let longestDay = null;
+    byDate.forEach((stops, date) => {
+      if (!longestDay || stops > longestDay.stops) longestDay = { date, stops };
+    });
+
+    const byHrDesc = (a, b) => b.perHour - a.perHour;
+    full.sort(byHrDesc); micro.sort(byHrDesc);
+
+    let cd = null;
+    if (countdown && countdown.startFigure != null){
+      const logged = totals.packages || 0;
+      const current = countdown.startFigure + logged;
+      const goal = countdown.goal || 10000;
+      cd = { startFigure: countdown.startFigure, logged, current, goal,
+             remaining: Math.max(0, goal - current) };
+    }
+
+    return {
+      totals,
+      coverage: first ? { first, last } : null,
+      bestFull: full.slice(0, 5),
+      bestMicro: micro.slice(0, 5),
+      longestDay,
+      biggestRun: biggest,
+      countdown: cd
+    };
+  }
+
+  /* Per-city stop counts from geocoded, non-exception stops. */
+  function cityCounts(runs){
+    const counts = new Map();
+    (runs || []).forEach(run => {
+      (run.stops || []).forEach(s => {
+        if (s.exception || s.lat == null) return;
+        const city = s.city || 'Unknown';
+        counts.set(city, (counts.get(city) || 0) + 1);
+      });
+    });
+    return Array.from(counts.entries())
+      .map(([city, count]) => ({ city, count }))
+      .sort((a, b) => b.count - a.count || a.city.localeCompare(b.city));
+  }
+
+  return { normalizeAddress, toNum, toInt, stripBagCode, parseStopsText, extractAddressesFromOCR,
+           parseCSV,
+           csvRowsToRecords, recordsToRuns, newRunId, effectiveStops,
+           runPackages, runPerHour, computeTrophies, cityCounts,
+           parseCityState, runAnchor, anchoredAddress, stripUnitDesignators, streetPartOnly,
+           haversineKm, medianPoint, geocodeRun };
+})();
+</script>
+<script>
+/* =====================================================================
+   App: state, persistence (localStorage), geocoding queue (Nominatim,
+   ~1 request/second, cached), rendering, and the map.
+   ===================================================================== */
+(function(){
+  const $ = id => document.getElementById(id);
+  const LS_DATA = 'deliveryHeatMap.v1';
+  const LS_GEO  = 'deliveryHeatMap.geocache.v1';
+  const GEO_DELAY_MS = 1100; // Nominatim fair use: about 1 request/second
+
+  const store = {
+    load(key, fallback){
+      try {
+        const raw = localStorage.getItem(key);
+        return raw ? JSON.parse(raw) : fallback;
+      } catch (e) { return fallback; }
+    },
+    save(key, value){
+      try { localStorage.setItem(key, JSON.stringify(value)); }
+      catch (e) { /* storage full/blocked: keep running in-memory */ }
+    }
+  };
+
+  let state = store.load(LS_DATA, null);
+  if (!state || !Array.isArray(state.runs)){
+    state = { version: 1, runs: [], countdown: { startFigure: null, goal: 10000 }, mapMode: 'pins' };
+  }
+  if (!state.countdown) state.countdown = { startFigure: null, goal: 10000 };
+  if (state.mapMode !== 'heat' && state.mapMode !== 'pins') state.mapMode = 'pins';
+  const geocache = store.load(LS_GEO, {}); // normalized address -> {lat,lng,city} | null
+
+  let selectedRunId = null;
+  let map = null, heatLayer = null, pinLayer = null;
+  const markersByStop = new Map(); // "runId:index" -> L.marker
+
+  function saveState(){ store.save(LS_DATA, state); }
+  function saveCache(){ store.save(LS_GEO, geocache); }
+
+  function esc(s){
+    return String(s == null ? '' : s)
+      .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+      .replace(/"/g,'&quot;');
+  }
+  function money(n){ return n == null ? '—' : '$' + Number(n).toFixed(2); }
+  function perHr(n){ return n == null ? '—' : '$' + Number(n).toFixed(2) + '/hr'; }
+
+  /* ---------------- Geocoding queue ---------------- */
+  const geoQueue = [];
+  let geoRunning = false, geoDone = 0, geoTotal = 0;
+
+  function queueGeocode(run, stop){
+    if (stop.exception || stop.lat != null) return;
+    const key = DHMCore.normalizeAddress(stop.address);
+    if (Object.prototype.hasOwnProperty.call(geocache, key)){
+      applyGeo(stop, geocache[key]);
+      return;
+    }
+    geoQueue.push({ run, stop, key });
+  }
+
+  function applyGeo(stop, hit){
+    if (hit){
+      stop.lat = hit.lat; stop.lng = hit.lng; stop.city = hit.city || null;
+      stop.status = 'ok';
+    } else {
+      stop.status = 'unresolved';
+    }
+  }
+
+  function geocodeAllPending(){
+    state.runs.forEach(run => run.stops.forEach(stop => queueGeocode(run, stop)));
+    runGeoQueue();
+  }
+
+  async function runGeoQueue(){
+    if (geoRunning) return;
+    if (!geoQueue.length){ renderAll(); return; }
+    geoRunning = true;
+    geoDone = 0; geoTotal = geoQueue.length;
+    $('geocode-card').classList.remove('hidden');
+    while (geoQueue.length){
+      const job = geoQueue.shift();
+      geoDone++;
+      $('geo-progress').max = geoTotal;
+      $('geo-progress').value = geoDone;
+      $('geo-status').textContent =
+        'Geocoding ' + geoDone + ' of ' + geoTotal + ' — ' + job.stop.address +
+        ' (about 1 per second, per the geocoder\'s fair-use rules)';
+      if (!Object.prototype.hasOwnProperty.call(geocache, job.key)){
+        geocache[job.key] = await fetchGeocode(job.stop.address);
+        saveCache();
+      }
+      applyGeo(job.stop, geocache[job.key]);
+      saveState();
+      renderAll();
+      if (geoQueue.length) await new Promise(r => setTimeout(r, GEO_DELAY_MS));
+    }
+    geoRunning = false;
+    if (pendingImportBatches.length){ renderAll(); processImportBatches(); return; }
+    $('geo-status').textContent = 'Geocoding finished.';
+    setTimeout(() => $('geocode-card').classList.add('hidden'), 2500);
+    renderAll();
+  }
+
+  async function fetchGeocode(address){
+    try {
+      const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1' +
+                  '&addressdetails=1&q=' + encodeURIComponent(address);
+      const res = await fetch(url, { headers: { 'Accept': 'application/json' } });
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (!data || !data.length) return null;
+      const hit = data[0];
+      const a = hit.address || {};
+      const city = a.city || a.town || a.village || a.hamlet || a.suburb || a.county || null;
+      return { lat: parseFloat(hit.lat), lng: parseFloat(hit.lon), city };
+    } catch (e) { return null; }
+  }
+
+  /* ---------------- Guarded geocoding for imported runs ----------------
+     Runs that arrive through an import (paste / CSV / backup) are
+     geocoded per run through DHMCore.geocodeRun: city-less stops are
+     anchored to the run's own most common city/state, stops that come
+     back empty are retried with the suite/unit segment left out of
+     the query (the stored address never changes), and the
+     median-outlier guard keeps a wrong-city match from ever being
+     pinned (it goes to Needs fixing instead). The older global queue
+     above still serves page-load leftovers and manual retries, and
+     the guard never touches pins from runs already in local storage:
+     only stops geocoded in an import pass are candidates. Lookups go
+     through one cache-aware, ~1/sec-paced lookup per import batch,
+     retries included. Results the guard rejects are also removed
+     from the cache, so a rejected wrong-city match cannot come back
+     on the next page load. */
+  const pendingImportBatches = [];
+  let importGeoRunning = false;
+
+  function makeBatchLookup(){
+    let networkStarted = false;
+    return async query => {
+      const key = DHMCore.normalizeAddress(query);
+      if (Object.prototype.hasOwnProperty.call(geocache, key)) return geocache[key];
+      if (networkStarted) await new Promise(r => setTimeout(r, GEO_DELAY_MS));
+      networkStarted = true;
+      const hit = await fetchGeocode(query);
+      geocache[key] = hit;
+      saveCache();
+      return hit;
+    };
+  }
+
+  function queueImportedRuns(runs){
+    if (!runs || !runs.length) return;
+    pendingImportBatches.push(runs.slice());
+    processImportBatches();
+  }
+
+  async function processImportBatches(){
+    if (importGeoRunning || geoRunning) return;
+    if (!pendingImportBatches.length) return;
+    importGeoRunning = true;
+    $('geocode-card').classList.remove('hidden');
+    try {
+      while (pendingImportBatches.length){
+        const runs = pendingImportBatches.shift();
+        const lookup = makeBatchLookup();
+        let counter = 0;
+        let total = 0;
+        runs.forEach(r => (r.stops || []).forEach(s => {
+          if (s && !s.exception && s.lat == null && s.lng == null) total++;
+        }));
+        $('geo-progress').max = Math.max(1, total);
+        $('geo-progress').value = 0;
+        for (const run of runs){
+          const result = await DHMCore.geocodeRun(run, lookup, {
+            onLookup({ query }){
+              counter++;
+              if (counter > Number($('geo-progress').max)) $('geo-progress').max = counter;
+              $('geo-progress').value = Math.min(counter, Number($('geo-progress').max));
+              $('geo-status').textContent =
+                'Geocoding ' + counter + ' — ' + query +
+                ' (about 1 per second, per the geocoder\'s fair-use rules)';
+            }
+          });
+          (result.removed || []).forEach(({ queries }) => {
+            (queries || []).forEach(q => { delete geocache[DHMCore.normalizeAddress(q)]; });
+          });
+          saveCache();
+          saveState();
+          renderAll();
+        }
+        fitMapToRuns(runs);
+      }
+    } finally {
+      importGeoRunning = false;
+      $('geo-status').textContent = 'Geocoding finished.';
+      setTimeout(() => $('geocode-card').classList.add('hidden'), 2500);
+      renderAll();
+      if (pendingImportBatches.length) processImportBatches();
+    }
+  }
+
+  /* Fit the map to an imported run's pinned stops once its geocoding
+     pass (guard included) is done. Before this, the map only fitted
+     in initMap — i.e. at page load, for points that already existed —
+     so a fresh import stayed on the default whole-country view. */
+  function fitMapToRuns(runs){
+    if (!map || typeof L === 'undefined') return;
+    const pts = [];
+    (runs || []).forEach(run => (run.stops || []).forEach(s => {
+      if (s && !s.exception && s.lat != null && s.lng != null) pts.push([s.lat, s.lng]);
+    }));
+    if (!pts.length) return;
+    if (pts.length === 1){ map.setView(pts[0], 14); return; }
+    map.fitBounds(L.latLngBounds(pts).pad(0.08));
+  }
+
+  /* ---------------- Rendering ---------------- */
+  function sortedRuns(){
+    return state.runs.slice().sort((a, b) => {
+      const da = a.date || '', db = b.date || '';
+      if (da !== db) return db < da ? -1 : 1;
+      return 0;
+    });
+  }
+
+  function renderAll(){
+    renderRuns();
+    renderStops();
+    renderTrophies();
+    renderCities();
+    renderFixList();
+    renderMapControls();
+    renderMapBits();
+  }
+
+  function runTitle(run){
+    const bits = [];
+    if (run.date) bits.push(run.date);
+    if (run.routeCode) bits.push(run.routeCode);
+    if (run.label) bits.push(run.label);
+    return bits.length ? bits.join(' — ') : 'Run';
+  }
+
+  function renderRuns(){
+    const list = $('run-list');
+    list.innerHTML = '';
+    const runs = sortedRuns();
+    $('run-list-empty').classList.toggle('hidden', runs.length > 0);
+    if (selectedRunId && !state.runs.some(r => r.id === selectedRunId)) selectedRunId = null;
+    if (!selectedRunId && runs.length) selectedRunId = runs[0].id;
+    runs.forEach(run => {
+      const li = document.createElement('li');
+      if (run.id === selectedRunId) li.className = 'selected';
+      const pkgs = DHMCore.runPackages(run);
+      const meta = [
+        run.station ? esc(run.station) : '',
+        DHMCore.effectiveStops(run) + ' stops',
+        pkgs != null ? pkgs + ' pkgs' : '',
+        run.pay != null ? money(run.pay) : '',
+        DHMCore.runPerHour(run) != null ? perHr(DHMCore.runPerHour(run)) : '',
+        run.cities ? esc(run.cities) : ''
+      ].filter(Boolean).join(' · ');
+      li.innerHTML = '<strong>' + esc(runTitle(run)) + '</strong><br>' +
+                     '<span class="meta">' + meta + '</span> ' +
+                     '<button type="button" class="small secondary" data-del="' +
+                     esc(run.id) + '">Delete</button>';
+      li.addEventListener('click', ev => {
+        if (ev.target && ev.target.getAttribute('data-del')) return;
+        selectedRunId = run.id;
+        renderAll();
+      });
+      const delBtn = li.querySelector('[data-del]');
+      delBtn.addEventListener('click', () => {
+        if (confirm('Delete this run and its stops? This cannot be undone.')){
+          state.runs = state.runs.filter(r => r.id !== run.id);
+          if (selectedRunId === run.id) selectedRunId = null;
+          saveState(); renderAll();
+        }
+      });
+      list.appendChild(li);
+    });
+  }
+
+  function selectedRun(){
+    return state.runs.find(r => r.id === selectedRunId) || null;
+  }
+
+  function renderStops(){
+    const list = $('stop-list');
+    list.innerHTML = '';
+    const run = selectedRun();
+    $('stop-list-empty').classList.toggle('hidden', !!run);
+    if (!run) return;
+    run.stops.forEach((stop, i) => {
+      const li = document.createElement('li');
+      li.id = 'stop-row-' + i;
+      let tags = '';
+      if (stop.exception) tags += '<span class="tag exc">pickup exception — off map</span>';
+      else if (stop.status === 'unresolved') tags += '<span class="tag unr">not on map yet</span>';
+      if (stop.pkgCount != null) tags += '<span class="tag">' + stop.pkgCount + ' pkg</span>';
+      if (stop.type) tags += '<span class="tag">' + esc(stop.type) + '</span>';
+      li.innerHTML = '<span class="n">' + (i + 1) + '.</span>' + esc(stop.address) + tags;
+      li.addEventListener('click', () => highlightStop(i, true));
+      list.appendChild(li);
+    });
+  }
+
+  function trophyRunLine(e){
+    const r = e.run;
+    return '<li><strong>' + perHr(e.perHour) + '</strong> — ' + esc(runTitle(r)) +
+           (r.station ? ' (' + esc(r.station) + ')' : '') +
+           ', ' + e.stops + ' stops' +
+           (r.pay != null ? ', ' + money(r.pay) : '') + '</li>';
+  }
+
+  function renderTrophies(){
+    const t = DHMCore.computeTrophies(state.runs, state.countdown);
+    const box = $('trophies');
+    const cov = t.coverage
+      ? esc(t.coverage.first) + ' to ' + esc(t.coverage.last) : '—';
+    let html = '';
+    html += '<div class="trophy"><h3>Logged totals</h3>' +
+      '<div class="big">' + t.totals.runs + ' runs · ' + t.totals.stops + ' stops</div>' +
+      '<div>' + (t.totals.packages != null ? t.totals.packages + ' packages' : 'packages: add counts to see a total') + '</div>' +
+      '<div>' + (t.totals.pay != null ? money(t.totals.pay) + ' pay logged' : 'pay: add pay to see a total') + '</div>' +
+      '<div class="hint">Coverage: ' + cov + '</div></div>';
+
+    html += '<div class="trophy"><h3>Best realized $/hr — full routes (15+ stops)</h3>';
+    if (t.bestFull.length){
+      html += '<ul>' + t.bestFull.map(trophyRunLine).join('') + '</ul>';
+    } else {
+      html += '<p class="hint">No full routes with a $/hr figure yet. Add pay and block hours (or a realized $/hr) to a run with 15+ stops.</p>';
+    }
+    html += '</div>';
+
+    html += '<div class="trophy"><h3>Best realized $/hr — micro-runs (under 15 stops)</h3>';
+    if (t.bestMicro.length){
+      html += '<ul>' + t.bestMicro.map(trophyRunLine).join('') + '</ul>';
+    } else {
+      html += '<p class="hint">No micro-runs with a $/hr figure yet.</p>';
+    }
+    html += '</div>';
+
+    html += '<div class="trophy"><h3>Longest day</h3>';
+    if (t.longestDay){
+      html += '<div class="big">' + t.longestDay.stops + ' stops</div><div>' +
+              esc(t.longestDay.date) + '</div>';
+    } else { html += '<p class="hint">No dated runs yet.</p>'; }
+    html += '</div>';
+
+    html += '<div class="trophy"><h3>Biggest single run</h3>';
+    if (t.biggestRun && t.biggestRun.stops > 0){
+      html += '<div class="big">' + t.biggestRun.stops + ' stops</div><div>' +
+              esc(runTitle(t.biggestRun.run)) +
+              (t.biggestRun.packages != null ? ' · ' + t.biggestRun.packages + ' packages' : '') +
+              '</div>';
+    } else { html += '<p class="hint">No runs with stops yet.</p>'; }
+    html += '</div>';
+
+    if (t.countdown){
+      html += '<div class="trophy"><h3>Package countdown</h3>' +
+        '<div class="big">' + t.countdown.remaining.toLocaleString() + ' to go</div>' +
+        '<div>' + t.countdown.current.toLocaleString() + ' of ' +
+        t.countdown.goal.toLocaleString() + ' packages ' +
+        '(your figure: ' + t.countdown.startFigure.toLocaleString() +
+        ' + ' + t.countdown.logged.toLocaleString() + ' logged here)</div></div>';
+    }
+    box.innerHTML = html;
+  }
+
+  function renderCities(){
+    const counts = DHMCore.cityCounts(state.runs);
+    const box = $('city-table');
+    if (!counts.length){
+      box.innerHTML = '<p class="hint">No geocoded stops yet.</p>';
+      return;
+    }
+    let html = '<table><thead><tr><th>City</th><th>Stops</th></tr></thead><tbody>';
+    counts.forEach(c => {
+      html += '<tr><td>' + esc(c.city) + '</td><td>' + c.count + '</td></tr>';
+    });
+    box.innerHTML = html + '</tbody></table>';
+  }
+
+  function renderFixList(){
+    const items = [];
+    state.runs.forEach(run => {
+      run.stops.forEach((stop, i) => {
+        if (!stop.exception && stop.status === 'unresolved') items.push({ run, stop, i });
+      });
+    });
+    $('fix-card').classList.toggle('hidden', items.length === 0);
+    const box = $('fix-list');
+    box.innerHTML = '';
+    items.forEach(({ run, stop, i }) => {
+      const row = document.createElement('div');
+      row.className = 'fixrow';
+      const input = document.createElement('input');
+      input.type = 'text'; input.value = stop.address;
+      input.setAttribute('aria-label', 'Corrected address');
+      const btn = document.createElement('button');
+      btn.type = 'button'; btn.className = 'small secondary'; btn.textContent = 'Retry';
+      btn.addEventListener('click', () => {
+        const corrected = input.value.trim();
+        if (!corrected) return;
+        stop.address = corrected;
+        stop.lat = null; stop.lng = null; stop.city = null; stop.status = 'pending';
+        delete geocache[DHMCore.normalizeAddress(stop.address)];
+        saveState();
+        queueGeocode(run, stop);
+        runGeoQueue();
+      });
+      const label = document.createElement('span');
+      label.className = 'hint';
+      label.textContent = runTitle(run) + ' · stop ' + (i + 1);
+      row.appendChild(input); row.appendChild(btn); row.appendChild(label);
+      box.appendChild(row);
+    });
+  }
+
+  /* ---------------- Map ---------------- */
+  const HEAT_PALETTE = (() => {
+    const stops = [
+      [0.0, 255, 214, 0], [0.35, 255, 170, 0],
+      [0.65, 255, 110, 0], [1.0, 235, 25, 0]
+    ];
+    const pal = new Array(256);
+    for (let a = 0; a < 256; a++){
+      const t = a / 255;
+      let lo = stops[0], hi = stops[stops.length - 1];
+      for (let s = 0; s < stops.length - 1; s++){
+        if (t >= stops[s][0] && t <= stops[s + 1][0]){ lo = stops[s]; hi = stops[s + 1]; break; }
+      }
+      const span = (hi[0] - lo[0]) || 1;
+      const f = Math.min(1, Math.max(0, (t - lo[0]) / span));
+      pal[a] = [
+        Math.round(lo[1] + (hi[1] - lo[1]) * f),
+        Math.round(lo[2] + (hi[2] - lo[2]) * f),
+        Math.round(lo[3] + (hi[3] - lo[3]) * f)
+      ];
+    }
+    return pal;
+  })();
+
+  function makeHeatLayer(){
+    const Heat = L.Layer.extend({
+      options: { radius: 24 },
+      initialize(points){ this._points = points || []; },
+      setPoints(p){ this._points = p || []; this._redraw(); },
+      onAdd(m){
+        this._map = m;
+        const canvas = L.DomUtil.create('canvas', 'dhm-heat-canvas');
+        canvas.style.pointerEvents = 'none';
+        this._canvas = canvas;
+        m.getPanes().overlayPane.appendChild(canvas);
+        m.on('moveend zoomend resize viewreset', this._redraw, this);
+        this._redraw();
+      },
+      onRemove(m){
+        m.off('moveend zoomend resize viewreset', this._redraw, this);
+        if (this._canvas && this._canvas.parentNode){
+          this._canvas.parentNode.removeChild(this._canvas);
+        }
+        this._map = null;
+      },
+      _redraw(){
+        if (!this._map || !this._canvas) return;
+        const m = this._map, size = m.getSize();
+        const topLeft = m.containerPointToLayerPoint([0, 0]);
+        L.DomUtil.setPosition(this._canvas, topLeft);
+        const c = this._canvas;
+        if (c.width !== size.x || c.height !== size.y){ c.width = size.x; c.height = size.y; }
+        const ctx = c.getContext('2d');
+        ctx.clearRect(0, 0, size.x, size.y);
+        const r = this.options.radius;
+        this._points.forEach(p => {
+          const pt = m.latLngToContainerPoint([p.lat, p.lng]);
+          if (pt.x < -r || pt.y < -r || pt.x > size.x + r || pt.y > size.y + r) return;
+          const g = ctx.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, r);
+          g.addColorStop(0, 'rgba(0,0,0,0.32)');
+          g.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = g;
+          ctx.beginPath(); ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2); ctx.fill();
+        });
+        const img = ctx.getImageData(0, 0, size.x, size.y);
+        const d = img.data;
+        for (let i = 0; i < d.length; i += 4){
+          const a = d[i + 3];
+          if (!a) continue;
+          const col = HEAT_PALETTE[a];
+          d[i] = col[0]; d[i + 1] = col[1]; d[i + 2] = col[2];
+        }
+        ctx.putImageData(img, 0, 0);
+      }
+    });
+    return new Heat([]);
+  }
+
+  function allHeatPoints(){
+    const pts = [];
+    state.runs.forEach(run => run.stops.forEach(s => {
+      if (!s.exception && s.lat != null) pts.push({ lat: s.lat, lng: s.lng });
+    }));
+    return pts;
+  }
+
+  function initMap(){
+    if (map || typeof L === 'undefined') return;
+    map = L.map('map').setView([39.5, -98.35], 4);
+    /* Esri's World Street Map tiles are keyless and built for embedding
+       in apps like this one, with attribution. (Two earlier sources
+       failed live checks: the volunteer-run OpenStreetMap tile servers
+       return 403 "Access blocked" policy images in local-file contexts,
+       and another basemap provider now serves "API KEY REQUIRED"
+       watermark tiles to anonymous use.) If the primary source fails
+       outright — the first tiles all error before any succeeds — swap
+       once to OpenStreetMap France tiles as an outage fallback. */
+    const esriTiles = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 18,
+      attribution: 'Tiles &copy; Esri &mdash; Source: Esri, DeLorme, NAVTEQ, USGS, Intermap, iPC, NRCAN, Esri Japan, METI, Esri China (Hong Kong), Esri (Thailand), TomTom, 2012'
+    });
+    let tileErrors = 0, tileOk = false;
+    esriTiles.on('tileload', () => { tileOk = true; });
+    esriTiles.on('tileerror', () => {
+      tileErrors++;
+      if (!tileOk && tileErrors >= 4 && map.hasLayer(esriTiles)){
+        map.removeLayer(esriTiles);
+        L.tileLayer('https://{s}.tile.openstreetmap.fr/osmfr/{z}/{x}/{y}.png', {
+          maxZoom: 20,
+          subdomains: 'abc',
+          attribution: '&copy; OpenStreetMap contributors'
+        }).addTo(map);
+      }
+    });
+    esriTiles.addTo(map);
+    heatLayer = makeHeatLayer();
+    heatLayer.addTo(map);
+    pinLayer = L.layerGroup().addTo(map);
+    const pts = allHeatPoints();
+    if (pts.length){
+      map.fitBounds(L.latLngBounds(pts.map(p => [p.lat, p.lng])).pad(0.08));
+    }
+  }
+
+  /* Map view toggle: "pins" (numbered pins + heat, the default) or
+     "heat" (heat layer only, pins hidden). The choice lives in
+     state.mapMode, so it persists in local storage and rides along
+     in JSON backups like everything else. */
+  function currentMapMode(){
+    return state.mapMode === 'heat' ? 'heat' : 'pins';
+  }
+
+  function setMapMode(mode){
+    if (currentMapMode() === mode){ renderMapControls(); return; }
+    state.mapMode = mode;
+    saveState();
+    renderAll();
+  }
+
+  function renderMapControls(){
+    const mode = currentMapMode();
+    $('btn-map-pins').className = mode === 'pins' ? 'small' : 'small secondary';
+    $('btn-map-heat').className = mode === 'heat' ? 'small' : 'small secondary';
+    $('map-note').textContent = mode === 'heat'
+      ? 'The heat layer shows every geocoded stop. The numbered pins are hidden in ' +
+        'Heat only view — switch back to Pins + heat to click a stop on the map. ' +
+        'If the map can\'t load (for example, you\'re offline before tiles are cached), ' +
+        'use the city table — it always works.'
+      : 'The heat layer shows every geocoded stop. Numbered pins appear for ' +
+        'the run you select in the run list below. Click a pin to highlight its stop row; click a stop ' +
+        'row to highlight its pin. If the map can\'t load (for example, you\'re offline before tiles are ' +
+        'cached), use the city table — it always works.';
+  }
+
+  function renderMapBits(){
+    initMap();
+    if (!map) return;
+    heatLayer.setPoints(allHeatPoints());
+    pinLayer.clearLayers();
+    markersByStop.clear();
+    if (currentMapMode() === 'heat') return; // heat only: no pins to draw
+    const run = selectedRun();
+    if (!run) return;
+    run.stops.forEach((stop, i) => {
+      if (stop.exception || stop.lat == null) return;
+      const icon = L.divIcon({
+        className: '', html: '<div class="dhm-pin" id="pin-' + i + '">' + (i + 1) + '</div>',
+        iconSize: [24, 24], iconAnchor: [12, 12]
+      });
+      const mk = L.marker([stop.lat, stop.lng], { icon })
+        .bindPopup(esc(stop.address));
+      mk.on('click', () => highlightStop(i, false));
+      markersByStop.set(i, mk);
+      pinLayer.addLayer(mk);
+    });
+  }
+
+  /* Two-way sync: pin click -> row highlight; row click -> pin highlight. */
+  function highlightStop(i, fromRow){
+    document.querySelectorAll('.stoplist li').forEach(li => li.classList.remove('active'));
+    document.querySelectorAll('.dhm-pin').forEach(p => p.classList.remove('active'));
+    const row = $('stop-row-' + i);
+    if (row){
+      row.classList.add('active');
+      row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+    const pin = $('pin-' + i);
+    if (pin) pin.classList.add('active');
+    const mk = markersByStop.get(i);
+    if (mk && map){
+      if (fromRow) map.panTo(mk.getLatLng());
+      mk.openPopup();
+    }
+  }
+
+  /* ---------------- Import / export ---------------- */
+  function addRuns(newRuns){
+    newRuns.forEach(r => state.runs.push(r));
+    saveState();
+    renderAll();
+    queueImportedRuns(newRuns);
+  }
+
+  $('btn-import-paste').addEventListener('click', () => {
+    const stops = DHMCore.parseStopsText($('f-stopstext').value);
+    if (!stops.length){
+      $('paste-msg').textContent = 'Add at least one stop address first.';
+      return;
+    }
+    const run = {
+      id: DHMCore.newRunId(),
+      date: $('f-date').value || '',
+      station: $('f-station').value.trim(),
+      routeCode: $('f-routecode').value.trim(),
+      label: $('f-label').value.trim(),
+      pay: DHMCore.toNum($('f-pay').value),
+      blockHours: DHMCore.toNum($('f-hours').value),
+      realizedPerHour: DHMCore.toNum($('f-perhour').value),
+      packages: DHMCore.toInt($('f-packages').value),
+      stopsCount: DHMCore.toInt($('f-stops').value),
+      cities: $('f-cities').value.trim(),
+      stops
+    };
+    addRuns([run]);
+    selectedRunId = run.id;
+    $('paste-msg').textContent = 'Run imported with ' + stops.length +
+      ' stops. Geocoding has started.';
+    $('f-stopstext').value = '';
+    renderAll();
+  });
+
+  /* ---------------- Screenshot import (OCR) ----------------
+     Tesseract.js is loaded lazily, only when the driver first uses
+     this: nothing about the rest of the tool depends on it, and if the
+     load fails (for example, offline on first use) the paste and CSV
+     routes are untouched. Screenshots are read entirely in this
+     browser — the image is never uploaded. The library and its
+     English language data are code/data downloads from a CDN.
+     Extracted lines go into the paste box for human review; they are
+     never imported automatically, because OCR can misread digits. */
+  const TESSERACT_SRC = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.0.5/dist/tesseract.min.js';
+  let tesseractPromise = null;
+
+  function loadTesseract(){
+    if (window.Tesseract) return Promise.resolve();
+    if (!tesseractPromise){
+      tesseractPromise = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = TESSERACT_SRC;
+        s.onload = () => resolve();
+        s.onerror = () => { tesseractPromise = null; reject(new Error('tesseract load failed')); };
+        document.head.appendChild(s);
+      });
+    }
+    return tesseractPromise;
+  }
+
+  $('btn-ocr').addEventListener('click', async () => {
+    const files = Array.prototype.slice.call(($('ocr-file').files || []));
+    if (!files.length){
+      $('ocr-msg').textContent = 'Choose one or more screenshots first.';
+      return;
+    }
+    const btn = $('btn-ocr');
+    btn.disabled = true;
+    const prog = $('ocr-progress');
+    try {
+      $('ocr-msg').textContent = 'Loading the text reader (first use downloads it)…';
+      await loadTesseract();
+      prog.classList.remove('hidden');
+      prog.max = files.length;
+      prog.value = 0;
+      const found = [];
+      for (let i = 0; i < files.length; i++){
+        $('ocr-msg').textContent =
+          'Reading screenshot ' + (i + 1) + ' of ' + files.length + ' — on this device, nothing is uploaded.';
+        const result = await window.Tesseract.recognize(files[i], 'eng');
+        const text = result && result.data ? result.data.text : '';
+        DHMCore.extractAddressesFromOCR(text).forEach(l => found.push(l));
+        prog.value = i + 1;
+      }
+      prog.classList.add('hidden');
+      if (!found.length){
+        $('ocr-msg').textContent =
+          'No address lines found in those screenshots. You can still paste or type them in the box below.';
+        return;
+      }
+      const box = $('f-stopstext');
+      const existing = box.value.replace(/\s+$/, '');
+      box.value = (existing ? existing + '\n' : '') + found.join('\n');
+      $('ocr-review-note').classList.remove('hidden');
+      $('ocr-msg').textContent =
+        'Found ' + found.length + ' address line(s). They are in the box below — check every house number, fix anything misread, then choose "Import this run".';
+      box.scrollIntoView({ block: 'nearest' });
+    } catch (e) {
+      prog.classList.add('hidden');
+      $('ocr-msg').textContent =
+        'Screenshot reading is unavailable right now — the reader could not load or could not read that image (first use needs a connection). The paste and CSV options below still work.';
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('btn-import-csv').addEventListener('click', () => {
+    const file = $('csv-file').files[0];
+    if (!file){ $('csv-msg').textContent = 'Choose a CSV file first.'; return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const { records, errors } = DHMCore.csvRowsToRecords(DHMCore.parseCSV(reader.result));
+        if (!records.length){
+          $('csv-msg').textContent = errors.join(' ') || 'No usable rows found.';
+          return;
+        }
+        const runs = DHMCore.recordsToRuns(records);
+        addRuns(runs);
+        $('csv-msg').textContent = 'Imported ' + records.length + ' stops in ' +
+          runs.length + ' run(s). Geocoding has started.' +
+          (errors.length ? ' Notes: ' + errors.join(' ') : '');
+      } catch (e) {
+        $('csv-msg').textContent = 'Could not read that file as CSV.';
+      }
+    };
+    reader.readAsText(file);
+  });
+
+  $('btn-export').addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'delivery-heat-map-backup.json';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+    $('data-msg').textContent = 'Backup downloaded. Keep it private — it contains your stop addresses.';
+  });
+
+  $('btn-import-json').addEventListener('click', () => {
+    const file = $('json-file').files[0];
+    if (!file){ $('data-msg').textContent = 'Choose a backup JSON file first.'; return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const data = JSON.parse(reader.result);
+        if (!data || !Array.isArray(data.runs)) throw new Error('bad shape');
+        data.runs.forEach(r => { if (!r.id) r.id = DHMCore.newRunId(); });
+        state = data;
+        if (!state.countdown) state.countdown = { startFigure: null, goal: 10000 };
+        if (state.mapMode !== 'heat' && state.mapMode !== 'pins') state.mapMode = 'pins';
+        saveState();
+        selectedRunId = null;
+        $('cd-start').value = state.countdown.startFigure == null ? '' : state.countdown.startFigure;
+        $('cd-goal').value = state.countdown.goal || 10000;
+        renderAll();
+        queueImportedRuns(state.runs);
+        $('data-msg').textContent = 'Backup imported: ' + state.runs.length + ' run(s).';
+      } catch (e) {
+        $('data-msg').textContent = 'That file is not a Delivery Heat Map backup.';
+      }
+    };
+    reader.readAsText(file);
+  });
+
+  $('btn-clear').addEventListener('click', () => {
+    if (!confirm('Erase ALL runs, the geocode cache, and the countdown from this browser? Export a backup first if you want to keep anything.')) return;
+    state = { version: 1, runs: [], countdown: { startFigure: null, goal: 10000 }, mapMode: 'pins' };
+    Object.keys(geocache).forEach(k => delete geocache[k]);
+    saveState(); saveCache();
+    selectedRunId = null;
+    renderAll();
+    $('data-msg').textContent = 'Everything erased from this browser.';
+  });
+
+  $('btn-countdown').addEventListener('click', () => {
+    const start = DHMCore.toInt($('cd-start').value);
+    const goal = DHMCore.toInt($('cd-goal').value) || 10000;
+    state.countdown = { startFigure: start, goal };
+    saveState();
+    renderTrophies();
+    $('cd-msg').textContent = start == null
+      ? 'Countdown off (no figure entered).'
+      : 'Countdown saved.';
+  });
+
+  $('btn-retry-all').addEventListener('click', () => {
+    state.runs.forEach(run => run.stops.forEach(stop => {
+      if (!stop.exception && stop.status === 'unresolved'){
+        stop.status = 'pending';
+        queueGeocode(run, stop);
+      }
+    }));
+    runGeoQueue();
+  });
+
+  $('btn-map-pins').addEventListener('click', () => setMapMode('pins'));
+  $('btn-map-heat').addEventListener('click', () => setMapMode('heat'));
+
+  /* ---------------- Init ---------------- */
+  $('cd-start').value = state.countdown.startFigure == null ? '' : state.countdown.startFigure;
+  $('cd-goal').value = state.countdown.goal || 10000;
+  renderAll();
+  geocodeAllPending();
+})();
+</script>
+</body>
+</html>
